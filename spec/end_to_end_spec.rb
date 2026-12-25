@@ -3,15 +3,44 @@
 require "json"
 require "open3"
 require "rbconfig"
+require "fileutils"
+require "tmpdir"
+require "time"
 
 RSpec.describe "kotoshu-lsp end-to-end over stdio" do
   let(:ruby) { RbConfig.ruby }
   let(:exe) { File.expand_path("../exe/kotoshu-lsp", __dir__) }
 
+  # The server resolves its checker from the cache and falls back to
+  # Kotoshu.setup — a network download — on a miss. Point the spawned
+  # server at a fixture spelling cache so the e2e specs are offline and
+  # deterministic (the first run against the live dictionaries was
+  # flaky when the download failed on one CI leg).
+  around do |example|
+    Dir.mktmpdir do |dir|
+      fixture = File.expand_path("fixtures/dictionaries/hunspell", __dir__)
+      spelling = File.join(dir, "cache", "languages", "en", "spelling")
+      FileUtils.mkdir_p(spelling)
+      FileUtils.cp(File.join(fixture, "en.aff"), File.join(spelling, "index.aff"))
+      FileUtils.cp(File.join(fixture, "en.dic"), File.join(spelling, "index.dic"))
+      File.write(File.join(spelling, "metadata.json"), JSON.generate(
+        "language" => "en", "type" => "spelling",
+        "version" => "2026-01-01T00:00:00Z",
+        "cached_at" => Time.now.utc.iso8601, "source" => "fixture"
+      ))
+      @child_env = {
+        "KOTOSHU_CACHE_PATH" => File.join(dir, "cache"),
+        "XDG_CONFIG_HOME" => File.join(dir, "config"),
+        "XDG_DATA_HOME" => File.join(dir, "local")
+      }
+      example.run
+    end
+  end
+
   def with_server
     stdin_r, stdin_w = IO.pipe
     stdout_r, stdout_w = IO.pipe
-    pid = spawn(ruby, exe, in: stdin_r, out: stdout_w, err: [:child, :out])
+    pid = spawn(@child_env, ruby, exe, in: stdin_r, out: stdout_w, err: [:child, :out])
     stdin_r.close
     stdout_w.close
     yield Client.new(stdin_w, stdout_r)

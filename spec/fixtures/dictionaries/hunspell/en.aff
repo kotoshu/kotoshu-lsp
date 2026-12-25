@@ -1,0 +1,6 @@
+# Hunspell affix file for the kotoshu-lsp end-to-end fixture dictionary
+SET UTF-8
+TRY esinthorld
+
+# Prefix rules (none for this fixture)
+# Suffix rules (none for this fixture)

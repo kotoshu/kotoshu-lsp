@@ -23,3 +23,6 @@
 # OS
 .DS_Store
 Thumbs.db
+
+# Gem file lock (libraries typically do not commit this)
+Gemfile.lock

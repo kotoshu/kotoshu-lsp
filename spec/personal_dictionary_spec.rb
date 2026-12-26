@@ -5,16 +5,24 @@ require "open3"
 require "rbconfig"
 require "tmpdir"
 require "fileutils"
+require_relative "support/fixture_cache"
 
 RSpec.describe "kotoshu-lsp personal dictionary integration" do
   let(:ruby) { RbConfig.ruby }
   let(:exe) { File.expand_path("../exe/kotoshu-lsp", __dir__) }
   let(:personal_dic) { File.join(Dir.mktmpdir("kotoshu-lsp-pd"), "personal.dic") }
 
+  around do |example|
+    Dir.mktmpdir do |dir|
+      @child_env = FixtureCache.build(dir)
+      example.run
+    end
+  end
+
   def with_server
     stdin_r, stdin_w = IO.pipe
     stdout_r, stdout_w = IO.pipe
-    env = ENV.to_h.merge("KOTOSHU_PERSONAL_DIC" => personal_dic)
+    env = @child_env.merge("KOTOSHU_PERSONAL_DIC" => personal_dic)
     pid = spawn(env, ruby, exe, in: stdin_r, out: stdout_w, err: [:child, :out])
     stdin_r.close
     stdout_w.close

@@ -191,6 +191,39 @@ module Kotoshu
           data: { suggestions: suggestions }
         }
       end
+
+      # Neural grammar edits (Kotoshu.grammar_correct result) as LSP
+      # diagnostics. The edit spans are inclusive character offsets
+      # (+end_offset+ is +start_offset+ - 1 for a pure insertion), so
+      # the exclusive range end is +end_offset+ + 1; a pure insertion
+      # yields a zero-width range at the insertion point.
+      def self.from_grammar_result(corrector_result, full_text, source: "kotoshu-grammar")
+        edits = corrector_result && corrector_result[:edits]
+        return [] unless edits
+
+        edits.map do |edit|
+          start_offset = edit[:start_offset].to_i
+          exclusive_end = [edit[:end_offset].to_i + 1, start_offset].max
+          range = Protocol.range_from_offsets(full_text, start_offset, exclusive_end)
+          after = edit[:after].to_s
+          before = edit[:before].to_s
+          message = if before.empty?
+                      "Grammar: insert '#{after}'"
+                    elsif after.empty?
+                      "Grammar: delete '#{before}'"
+                    else
+                      "Grammar: replace '#{before}' with '#{after}'"
+                    end
+          {
+            range: range,
+            severity: Protocol::DIAGNOSTIC_SEVERITY[:warning],
+            code: "grammar",
+            source: source,
+            message: message,
+            data: { suggestions: after.empty? ? [] : [after], label: edit[:label] }
+          }
+        end
+      end
     end
 
     class Server
@@ -303,8 +336,33 @@ module Kotoshu
       def publish_diagnostics(uri, text, language)
         result = @checker.check(text, language: language)
         diagnostics = result ? DiagnosticsBuilder.from_result(result, text) : []
+        diagnostics += grammar_diagnostics(text, language)
         send_notification("textDocument/publishDiagnostics",
                           { uri: uri, diagnostics: diagnostics })
+      end
+
+      # Neural grammar diagnostics (issue #499): on when a grammar model
+      # is present in the gem cache for the language and the installed
+      # kotoshu gem carries Kotoshu.grammar_correct; KOTOSHU_LSP_GRAMMAR=0
+      # turns it off. Without a model the editor behaves as before.
+      def grammar_diagnostics(text, language)
+        return [] unless grammar_model_available?(language)
+
+        result = Kotoshu.grammar_correct(text, language: language)
+        DiagnosticsBuilder.from_grammar_result(result, text)
+      rescue StandardError => e
+        @logger.warn("grammar check failed: #{e.class}: #{e.message}")
+        []
+      end
+
+      def grammar_model_available?(language)
+        return false unless Kotoshu.respond_to?(:grammar_correct)
+        return false unless ENV.fetch("KOTOSHU_LSP_GRAMMAR", "1") == "1"
+
+        Kotoshu::Grammar::Corrector.model_dir_for(language)
+        true
+      rescue StandardError
+        false
       end
 
       # Server-side execution of the add-to-personal-dictionary

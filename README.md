@@ -75,6 +75,19 @@ with ` LanguageId: ['plaintext', 'markdown']` and
 | `KOTOSHU_LSP_LOG` | unset | Path to write a per-session log |
 | `KOTOSHU_LSP_LOG_LEVEL` | `info` | `debug` / `info` / `warn` / `error` |
 | `KOTOSHU_OFFLINE` | unset | Never trigger downloads; misspelled words still flagged against cached dictionaries |
+| `KOTOSHU_LSP_GRAMMAR` | `1` | `0` disables the neural grammar diagnostics |
+
+## Neural grammar diagnostics
+
+When the kotoshu gem carries `Kotoshu.grammar_correct` and a neural
+grammar model is present in the gem cache for the document language
+(`<cache>/grammar/<language>`, fetched with `kotoshu grammar fetch
+LANGUAGE`), `textDocument/publishDiagnostics` also carries the neural
+grammar edits: one diagnostic per edit, `code: "grammar"`, `source:
+"kotoshu-grammar"`, a message such as `Grammar: replace 'go' with
+'goes'`, the replacement in `data.suggestions`. Without a model (or on
+an older gem) diagnostics are exactly as before. Set
+`KOTOSHU_LSP_GRAMMAR=0` to turn the grammar pass off.
 
 ## Protocol surface
 

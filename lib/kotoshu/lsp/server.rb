@@ -350,7 +350,10 @@ module Kotoshu
 
         result = Kotoshu.grammar_correct(text, language: language)
         DiagnosticsBuilder.from_grammar_result(result, text)
-      rescue StandardError => e
+      rescue StandardError, LoadError => e
+        # LoadError: onnxruntime is an optional gem dependency and may
+        # not be installed in the editor's bundle — the grammar pass is
+        # then skipped, never fatal to the server.
         @logger.warn("grammar check failed: #{e.class}: #{e.message}")
         []
       end

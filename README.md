@@ -68,6 +68,42 @@ with ` LanguageId: ['plaintext', 'markdown']` and
              '((text-mode markdown-mode) . ("kotoshu-lsp")))
 ```
 
+### Helix
+
+In `~/.config/helix/languages.toml`, register the server and attach it to the languages you check:
+
+```toml
+[language-server.kotoshu]
+command = "kotoshu-lsp"
+
+[[language]]
+name = "markdown"
+language-servers = ["kotoshu"]
+```
+
+Environment variables (`KOTOSHU_OFFLINE`, `KOTOSHU_LSP_GRAMMAR`, ...) go under
+`[language-server.kotoshu.env]`.
+
+### Zed
+
+In `~/.config/zed/settings.json`, register the binary under `lsp` and add the server to the
+language's `language_servers` list:
+
+```json
+{
+  "lsp": {
+    "kotoshu-lsp": {
+      "binary": { "path": "kotoshu-lsp" }
+    }
+  },
+  "languages": {
+    "Markdown": {
+      "language_servers": ["kotoshu-lsp", "..."]
+    }
+  }
+}
+```
+
 ## Configuration
 
 | Env var | Default | Purpose |

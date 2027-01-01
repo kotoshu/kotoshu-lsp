@@ -192,6 +192,36 @@ module Kotoshu
         }
       end
 
+      # Rule-pack findings (Kotoshu.grammar_result, issues #524/#530) as
+      # LSP diagnostics. Finding offsets are inclusive; the LSP range end
+      # is exclusive. Severity follows the finding (error -> 1, warning ->
+      # 2); the code is the stable rule id; the advisory WCAG relation
+      # and rationale travel in data and the WCAG relation is named in
+      # the message so an editor shows it without custom UI.
+      def self.from_rule_findings(findings, full_text, source: "kotoshu-rules")
+        Array(findings).map do |finding|
+          start_offset = finding[:start_offset].to_i
+          exclusive_end = [finding[:end_offset].to_i + 1, start_offset + 1].max
+          range = Protocol.range_from_offsets(full_text, start_offset, exclusive_end)
+          severity = finding[:severity].to_s == "error" ? :error : :warning
+          message = finding[:message].to_s
+          wcag = finding[:wcag]
+          message = "#{message} (#{wcag})" if wcag && !wcag.empty? && !message.include?(wcag)
+          data = { suggestions: Array(finding[:suggestions]),
+                   rule_id: finding[:rule_id].to_s }
+          data[:rationale] = finding[:rationale] if finding[:rationale]
+          data[:wcag] = wcag if wcag
+          {
+            range: range,
+            severity: Protocol::DIAGNOSTIC_SEVERITY[severity],
+            code: finding[:rule_id].to_s,
+            source: source,
+            message: message,
+            data: data
+          }
+        end
+      end
+
       # Neural grammar edits (Kotoshu.grammar_correct result) as LSP
       # diagnostics. The edit spans are inclusive character offsets
       # (+end_offset+ is +start_offset+ - 1 for a pure insertion), so
@@ -247,6 +277,7 @@ module Kotoshu
         @checker = Checker.new(logger: @logger)
         @shutdown_requested = false
         @output_mutex = Mutex.new
+        @rule_options = {}
       end
 
       def self.default_logger
@@ -289,6 +320,7 @@ module Kotoshu
         when "textDocument/didOpen" then handle_did_open(params)
         when "textDocument/didChange" then handle_did_change(params)
         when "textDocument/didClose" then handle_did_close(params)
+        when "workspace/didChangeConfiguration" then handle_did_change_configuration(params)
         when "textDocument/codeAction" then respond(id, handle_code_action(params))
         when "textDocument/hover" then respond(id, handle_hover(params))
         when "textDocument/completion" then respond(id, nil)
@@ -299,10 +331,55 @@ module Kotoshu
       end
 
       def handle_initialize(params)
+        apply_rule_options(params["initializationOptions"])
         {
           capabilities: CAPABILITIES,
           serverInfo: { name: "kotoshu-lsp", version: Kotoshu::VERSION }
         }
+      end
+
+      # workspace/didChangeConfiguration: rule-pack selection from
+      # settings.kotoshu.profile / settings.kotoshu.rules (or top-level
+      # profile / rules). Republishing makes the change visible at once.
+      def handle_did_change_configuration(params)
+        settings = params["settings"] || {}
+        section = settings["kotoshu"].is_a?(Hash) ? settings["kotoshu"] : settings
+        apply_rule_options(section)
+        republish_all_diagnostics
+      end
+
+      def apply_rule_options(options)
+        return unless options.is_a?(Hash)
+
+        @rule_options = {}
+        profile = options["profile"] || options[:profile]
+        rules = options["rules"] || options[:rules]
+        @rule_options[:profile] = profile.to_s if profile && !profile.to_s.empty?
+        if rules
+          list = rules.is_a?(Array) ? rules.map(&:to_s) : rules.to_s.split(",").map(&:strip)
+          list.reject!(&:empty?)
+          @rule_options[:rules] = list.length == 1 ? list.first : list unless list.empty?
+        end
+      end
+
+      # The configured rule-pack selection: workspace settings first, then
+      # KOTOSHU_LSP_PROFILE / KOTOSHU_LSP_RULES. Nil when no pack is set.
+      def rule_selection
+        return @rule_options unless @rule_options.empty?
+
+        profile = ENV.fetch("KOTOSHU_LSP_PROFILE", "").strip
+        rules = ENV.fetch("KOTOSHU_LSP_RULES", "").strip
+        selection = {}
+        selection[:profile] = profile unless profile.empty?
+        unless rules.empty?
+          list = rules.split(",").map(&:strip).reject(&:empty?)
+          selection[:rules] = list.length == 1 ? list.first : list unless list.empty?
+        end
+        selection
+      end
+
+      def rule_profiles_supported?
+        Kotoshu.respond_to?(:grammar_result) && Kotoshu.respond_to?(:rule_packs)
       end
 
       def handle_did_open(params)
@@ -312,7 +389,7 @@ module Kotoshu
         language_id = td["languageId"]
         @documents.set(uri, text, language_id)
 
-        publish_diagnostics(uri, text, language_id_for(uri, language_id))
+        publish_diagnostics(uri, text, language_id_for(uri, language_id), language_id)
       end
 
       def handle_did_change(params)
@@ -324,7 +401,8 @@ module Kotoshu
 
         @documents.update(uri, new_text, version: td["version"])
         doc = @documents.get(uri)
-        publish_diagnostics(uri, new_text, language_id_for(uri, doc&.fetch(:language_id, nil)))
+        language_id = doc&.fetch(:language_id, nil)
+        publish_diagnostics(uri, new_text, language_id_for(uri, language_id), language_id)
       end
 
       def handle_did_close(params)
@@ -333,12 +411,40 @@ module Kotoshu
         send_notification("textDocument/publishDiagnostics", { uri: uri, diagnostics: [] })
       end
 
-      def publish_diagnostics(uri, text, language)
+      def publish_diagnostics(uri, text, language, language_id = nil)
         result = @checker.check(text, language: language)
         diagnostics = result ? DiagnosticsBuilder.from_result(result, text) : []
         diagnostics += grammar_diagnostics(text, language)
+        diagnostics += rule_diagnostics(uri, text, language, language_id)
         send_notification("textDocument/publishDiagnostics",
                           { uri: uri, diagnostics: diagnostics })
+      end
+
+      # Rule-pack diagnostics (issues #524/#530): on when a pack is
+      # selected (workspace settings or KOTOSHU_LSP_PROFILE /
+      # KOTOSHU_LSP_RULES) and the installed kotoshu gem carries the
+      # rule-pack surface. The document format follows the language id
+      # or file extension (AsciiDoc/Markdown checked on prose only).
+      def rule_diagnostics(uri, text, language, language_id)
+        selection = rule_selection
+        return [] if selection.empty? || !rule_profiles_supported?
+
+        outcome = Kotoshu.grammar_result(text, language: language,
+                                               format: rule_format_for(uri, language_id),
+                                               **selection)
+        DiagnosticsBuilder.from_rule_findings(outcome[:findings], text)
+      rescue StandardError => e
+        @logger.warn("rule-pack check failed: #{e.class}: #{e.message}")
+        []
+      end
+
+      def rule_format_for(uri, language_id)
+        ext = File.extname(uri.to_s).delete_prefix(".").downcase
+        return :asciidoc if %w[asciidoc adoc ad].include?(ext) || language_id.to_s == "asciidoc"
+        return :markdown if %w[md markdown mdx].include?(ext) ||
+                            %w[markdown].include?(language_id.to_s)
+
+        :plain
       end
 
       # Neural grammar diagnostics (issue #499): on when a grammar model
@@ -403,7 +509,7 @@ module Kotoshu
       def republish_all_diagnostics
         @documents.each_open do |uri, doc|
           language = language_id_for(uri, doc[:language_id])
-          publish_diagnostics(uri, doc[:text] || "", language)
+          publish_diagnostics(uri, doc[:text] || "", language, doc[:language_id])
         end
       end
 

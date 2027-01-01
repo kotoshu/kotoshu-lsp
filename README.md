@@ -112,6 +112,8 @@ language's `language_servers` list:
 | `KOTOSHU_LSP_LOG_LEVEL` | `info` | `debug` / `info` / `warn` / `error` |
 | `KOTOSHU_OFFLINE` | unset | Never trigger downloads; misspelled words still flagged against cached dictionaries |
 | `KOTOSHU_LSP_GRAMMAR` | `1` | `0` disables the neural grammar diagnostics |
+| `KOTOSHU_LSP_PROFILE` | unset | Rule pack for rule diagnostics (`plain`, `iso`, `oiml`, `legal`) |
+| `KOTOSHU_LSP_RULES` | unset | Rule pack name or comma-separated rule ids (alternative to the profile) |
 
 ## Neural grammar diagnostics
 
@@ -125,6 +127,24 @@ grammar edits: one diagnostic per edit, `code: "grammar"`, `source:
 an older gem) diagnostics are exactly as before. Set
 `KOTOSHU_LSP_GRAMMAR=0` to turn the grammar pass off.
 
+## Rule-pack diagnostics
+
+With `KOTOSHU_LSP_PROFILE` (or `KOTOSHU_LSP_RULES`), or the same keys in
+`initializationOptions` / `workspace/didChangeConfiguration` under
+`settings.kotoshu` (`{ "profile": "iso" }` or `{ "rules": ["ISO_SHALL_NOT_MUST"] }`),
+and a kotoshu gem carrying `Kotoshu.grammar_result` (issues #524/#530),
+`textDocument/publishDiagnostics` also carries the rule-pack findings:
+one diagnostic per finding, `code` is the stable rule id, `source` is
+`kotoshu-rules`, `severity` follows the finding (error -> 1, warning ->
+2), the advisory WCAG relation is named in the message and in
+`data.wcag`, and `data` carries `suggestions`, `rationale` and
+`rule_id`. The document format follows the language id or file
+extension: AsciiDoc and Markdown documents are checked on prose only
+(code blocks, attribute entries, comments and inline code skipped), and
+the `plain` profile relates findings to the advisory WCAG 3.1
+guidelines. On a kotoshu gem without the rule-pack surface the setting
+is ignored and diagnostics are exactly as before.
+
 ## Protocol surface
 
 | Method | Status |
@@ -134,6 +154,7 @@ an older gem) diagnostics are exactly as before. Set
 | `textDocument/didOpen` | ✅ publishes diagnostics |
 | `textDocument/didChange` (full sync) | ✅ republishes |
 | `textDocument/didClose` | ✅ clears diagnostics |
+| `workspace/didChangeConfiguration` | ✅ updates the rule pack and republishes |
 | `textDocument/publishDiagnostics` | ✅ one diag per misspelled word, top-N suggestions in `data.suggestions` |
 | `textDocument/codeAction` | ✅ one quickfix per suggestion + add-to-personal-dictionary |
 | `textDocument/hover` | ✅ shows top-N suggestions on a flagged word |

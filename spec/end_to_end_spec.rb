@@ -128,6 +128,27 @@ RSpec.describe "kotoshu-lsp end-to-end over stdio" do
     end
   end
 
+  it "publishes diagnostics when the editor language id names a format" do
+    with_server do |client|
+      client.request("initialize")
+      client.notify("initialized")
+      client.notify("textDocument/didOpen", {
+        textDocument: {
+          uri: "file:///tmp/notes.md",
+          languageId: "markdown",
+          version: 1,
+          text: "helo wrold"
+        }
+      })
+      notif = client.wait_for_notification("textDocument/publishDiagnostics")
+      expect(notif).not_to be_nil
+      params = notif["params"]
+      expect(params["uri"]).to eq("file:///tmp/notes.md")
+      words = params["diagnostics"].map { |d| d["message"] }
+      expect(words.any? { |m| m.include?("helo") }).to eq(true)
+    end
+  end
+
   it "suggests code actions to fix a flagged word" do
     with_server do |client|
       client.request("initialize")

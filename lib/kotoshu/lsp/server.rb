@@ -604,11 +604,28 @@ module Kotoshu
         line_starts[line] + character
       end
 
+      # The language to check a document as. An editor's language id names a
+      # document format ("markdown", "asciidoc", "ruby", ...) rather than a
+      # Kotoshu language code: it is only used as-is when Kotoshu supports
+      # it (for example "en", "de", "zh-Hans-CN"). Every other id maps
+      # through the file extension table, falling back to English.
       def language_id_for(uri, language_id)
-        return language_id if language_id && language_id != "plaintext"
+        lid = language_id.to_s
+        return lid if kotoshu_language_code?(lid)
 
         ext = File.extname(uri || "").delete_prefix(".").downcase
         EXTENSION_TO_LANG.fetch(ext, nil) || "en"
+      end
+
+      def kotoshu_language_code?(language_id)
+        return false if language_id.empty?
+
+        @supported_language_codes ||=
+          (Kotoshu.respond_to?(:supported_languages) ? Kotoshu.supported_languages : [])
+          .map { |code| code.to_s.downcase }
+        @supported_language_codes.include?(language_id.downcase)
+      rescue StandardError
+        false
       end
 
       EXTENSION_TO_LANG = {
